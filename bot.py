@@ -5,33 +5,16 @@ import requests
 from datetime import datetime, timezone, timedelta
 
 BOT_TOKEN = "9158426791:AAEZvFagD36-QKbksiAKqgSORnco2qgkAy4"
+CHAT_ID = "8918051220"
 
-def get_chat_id():
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates"
-    try:
-        res = requests.get(url, timeout=10).json()
-        if res.get("result"):
-            for item in reversed(res["result"]):
-                if "message" in item and "chat" in item["message"]:
-                    return str(item["message"]["chat"]["id"])
-    except Exception as e:
-        print("Error getting Chat ID:", e)
-    return None
-
-def send_telegram(chat_id, msg):
+def send_telegram(msg):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     try:
-        requests.post(url, data={"chat_id": chat_id, "text": msg}, timeout=10)
+        requests.post(url, data={"chat_id": CHAT_ID, "text": msg}, timeout=10)
     except Exception as e:
         print("Telegram Error:", e)
 
 def check_gold_signal():
-    chat_id = get_chat_id()
-    if not chat_id:
-        print("❌ ยังไม่พบ Chat ID!")
-        return
-
-    print(f"✅ พบ Chat ID: {chat_id}")
     df = yf.download("GC=F", period="30d", interval="1h", progress=False, auto_adjust=True)
     if df.empty:
         print("❌ ดึงข้อมูลกราฟทองคำไม่สำเร็จ")
@@ -74,7 +57,7 @@ def check_gold_signal():
             f"ADX: {adx:.1f} | RSI: {rsi:.1f}"
         )
         print(msg)
-        send_telegram(chat_id, msg)
+        send_telegram(msg)
 
     elif (25 <= adx <= 42) and (e10 < e25 < e75 < e200) and (40 <= rsi <= 55):
         sl = cp + (1.5 * atr)
@@ -87,7 +70,7 @@ def check_gold_signal():
             f"ADX: {adx:.1f} | RSI: {rsi:.1f}"
         )
         print(msg)
-        send_telegram(chat_id, msg)
+        send_telegram(msg)
     else:
         print(f"[{now_str}] Price: ${cp:,.2f} | ADX: {adx:.1f} | RSI: {rsi:.1f} -> WAIT")
 
