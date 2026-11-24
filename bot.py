@@ -11,24 +11,30 @@ def get_chat_id():
     try:
         res = requests.get(url, timeout=10).json()
         if res.get("result"):
-            return str(res["result"][-1]["message"]["chat"]["id"])
+            for item in reversed(res["result"]):
+                if "message" in item and "chat" in item["message"]:
+                    return str(item["message"]["chat"]["id"])
     except Exception as e:
         print("Error getting Chat ID:", e)
     return None
 
 def send_telegram(chat_id, msg):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    requests.post(url, data={"chat_id": chat_id, "text": msg}, timeout=10)
+    try:
+        requests.post(url, data={"chat_id": chat_id, "text": msg}, timeout=10)
+    except Exception as e:
+        print("Telegram Error:", e)
 
 def check_gold_signal():
     chat_id = get_chat_id()
     if not chat_id:
-        print("ไม่พบ Chat ID กรุณากด Start ใน @Mixi_gold_alert_bot ก่อนครับ")
+        print("❌ ยังไม่พบ Chat ID!")
         return
 
+    print(f"✅ พบ Chat ID: {chat_id}")
     df = yf.download("GC=F", period="30d", interval="1h", progress=False, auto_adjust=True)
     if df.empty:
-        print("ดึงข้อมูลกราฟไม่สำเร็จ")
+        print("❌ ดึงข้อมูลกราฟทองคำไม่สำเร็จ")
         return
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
@@ -57,31 +63,33 @@ def check_gold_signal():
     th_tz = timezone(timedelta(hours=7))
     now_str = datetime.now(th_tz).strftime("%d/%m %H:%M น.")
 
-    # ส่งแจ้งเตือนเฉพาะเมื่อเข้าเงื่อนไข BUY LONG
     if (25 <= adx <= 42) and (e10 > e25 > e75 > e200) and (45 <= rsi <= 60):
         sl = cp - (1.5 * atr)
         msg = (
             f"🟢 GOLD SIGNAL: BUY LONG (1H)\n"
             f"เวลา: {now_str}\n"
-            f"Entry: ${cp:,.2f} | SL: ${sl:,.2f} (ระยะ {1.5*atr:.1f} จุด)\n"
-            f"Step 1: บวกถึง {2.5*atr:.1f} จุด -> เลื่อน SL ล็อก {1.0*atr:.1f} จุด"
+            f"Entry: ${cp:,.2f}\n"
+            f"Initial SL: ${sl:,.2f} (ระยะห่าง {1.5*atr:.1f} จุด)\n"
+            f"Step 1: ถ้าบวกถึง {2.5*atr:.1f} จุด -> เลื่อน SL ล็อกกำไร {1.0*atr:.1f} จุด\n"
+            f"ADX: {adx:.1f} | RSI: {rsi:.1f}"
         )
+        print(msg)
         send_telegram(chat_id, msg)
 
-    # ส่งแจ้งเตือนเฉพาะเมื่อเข้าเงื่อนไข SELL SHORT
     elif (25 <= adx <= 42) and (e10 < e25 < e75 < e200) and (40 <= rsi <= 55):
         sl = cp + (1.5 * atr)
         msg = (
             f"🟣 GOLD SIGNAL: SELL SHORT (1H)\n"
             f"เวลา: {now_str}\n"
-            f"Entry: ${cp:,.2f} | SL: ${sl:,.2f} (ระยะ {1.5*atr:.1f} จุด)\n"
-            f"Step 1: บวกถึง {2.5*atr:.1f} จุด -> เลื่อน SL ล็อก {1.0*atr:.1f} จุด"
+            f"Entry: ${cp:,.2f}\n"
+            f"Initial SL: ${sl:,.2f} (ระยะห่าง {1.5*atr:.1f} จุด)\n"
+            f"Step 1: ถ้าบวกถึง {2.5*atr:.1f} จุด -> เลื่อน SL ล็อกกำไร {1.0*atr:.1f} จุด\n"
+            f"ADX: {adx:.1f} | RSI: {rsi:.1f}"
         )
+        print(msg)
         send_telegram(chat_id, msg)
-
-    # หากยังไม่ถึงจุดสำคัญ ให้บันทึกเฉพาะในระบบ GitHub โดยไม่ส่งเข้า Telegram
     else:
-        print(f"[{now_str}] Gold: ${cp:,.2f} | ADX: {adx:.1f} | RSI: {rsi:.1f} -> WAIT")
+        print(f"[{now_str}] Price: ${cp:,.2f} | ADX: {adx:.1f} | RSI: {rsi:.1f} -> WAIT")
 
 if __name__ == "__main__":
     check_gold_signal()
