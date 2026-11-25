@@ -44,7 +44,8 @@ def check_gold_signal():
 
     cp = c.iloc[-1]
     th_tz = timezone(timedelta(hours=7))
-    now_str = datetime.now(th_tz).strftime("%d/%m %H:%M น.")
+    now_th = datetime.now(th_tz)
+    now_str = now_th.strftime("%d/%m %H:%M น.")
 
     if (25 <= adx <= 42) and (e10 > e25 > e75 > e200) and (45 <= rsi <= 60):
         sl = cp - (1.5 * atr)
@@ -72,7 +73,11 @@ def check_gold_signal():
         print(msg)
         send_telegram(msg)
     else:
-        print(f"[{now_str}] Price: ${cp:,.2f} | ADX: {adx:.1f} | RSI: {rsi:.1f} -> WAIT")
+        status_msg = f"📊 [{now_str}] Gold: ${cp:,.2f} | ADX: {adx:.1f} | RSI: {rsi:.1f} -> WAIT"
+        print(status_msg)
+        # ส่งรายงานตัวอัตโนมัติเฉพาะรอบ 9 โมงเช้า และ 3 ทุ่ม
+        if now_th.hour in [9, 21]:
+            send_telegram(status_msg)
 
 if __name__ == "__main__":
     check_gold_signal()
