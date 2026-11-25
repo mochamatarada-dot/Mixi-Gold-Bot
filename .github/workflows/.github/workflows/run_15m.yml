@@ -1,1 +1,27 @@
 
+name: Run Gold Bot 15m (PB20)
+
+on:
+  schedule:
+    # รันทุก 15 นาที เฉพาะช่วง 13:00 - 21:45 น. เวลาไทย (06:00 - 14:45 UTC) วันจันทร์-ศุกร์
+    - cron: '2,17,32,47 6-14 * * 1-5'
+  workflow_dispatch:
+
+jobs:
+  run-bot-15m:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install yfinance pandas numpy requests
+
+      - name: Run 15m PB20 Bot
+        run: python bot_15m.py
