@@ -1,118 +1,174 @@
-
-import yfinance as yf
-import pandas as pd
+import os
+from datetime import datetime, timedelta, timezone
 import numpy as np
+import pandas as pd
 import requests
-from datetime import datetime, timezone, timedelta
+import yfinance as yf
 
-BOT_TOKEN = "9158426791:AAEZvFagD36-QKbksiAKqgSORnco2qgkAy4"
-CHAT_ID = "8918051220"
-ACCOUNT_BALANCE = 1000.0  # แก้ตัวเลขเงินทุนในพอร์ต (USD) เพื่อให้บอทคำนวณ Lot 3.5% ให้อัตโนมัติ
+# ==========================================
+# 1. การตั้งค่า TELEGRAM (ใส่ค่าของคุณให้ตรง)
+# ==========================================
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "ใส่_BOT_TOKEN_ของคุณตรงนี้")
+CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "ใส่_CHAT_ID_ของคุณตรงนี้")
+
+SYMBOL = "GC=F"
+
 
 def send_telegram(msg):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    try:
-        requests.post(url, data={"chat_id": CHAT_ID, "text": msg}, timeout=10)
-    except Exception as e:
-        print("Telegram Error:", e)
+  url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+  payload = {"chat_id": CHAT_ID, "text": msg, "parse_mode": "HTML"}
+  try:
+    requests.post(url, json=payload, timeout=10)
+  except Exception as e:
+    print(f"Telegram Error: {e}")
 
-def check_15m_pb20():
-    th_tz = timezone(timedelta(hours=7))
-    now_th = datetime.now(th_tz)
-    now_str = now_th.strftime("%d/%m %H:%M น.")
-    time_val = now_th.hour + (now_th.minute / 60.0)
 
-    # ทำงานเฉพาะช่วง 13:00 - 21:35 น. เวลาไทยตามผล Backtest
-    if not (13.0 <= time_val <= 21.6):
-        print(f"[{now_str}] นอกเวลาเทรดของสูตร 15m PB20 (13:00-21:30 น.) -> SKIP")
-        return
+# ==========================================
+# 2. ดึงข้อมูลและคำนวณอินดิเคเตอร์ (15m)
+# ==========================================
+def fetch_and_calculate():
+  df = yf.download(SYMBOL, period="5d", interval="15m", progress=False)
+  if df.empty:
+    return None
 
-    df15 = yf.download("GC=F", period="15d", interval="15m", progress=False, auto_adjust=True)
-    if df15.empty:
-        print("❌ ดึงข้อมูลกราฟ 15m ไม่สำเร็จ")
-        return
-    if isinstance(df15.columns, pd.MultiIndex):
-        df15.columns = df15.columns.get_level_values(0)
+  if isinstance(df.columns, pd.MultiIndex):
+    df.columns = df.columns.get_level_values(0)
 
-    c = df15['Close'].astype(float)
-    h = df15['High'].astype(float)
-    l = df15['Low'].astype(float)
-    o = df15['Open'].astype(float)
+  # คำนวณ EMA 10, 25, 75, 200
+  df["EMA10"] = df["Close"].ewm(span=10, adjust=False).mean()
+  df["EMA25"] = df["Close"].ewm(span=25, adjust=False).mean()
+  df["EMA75"] = df["Close"].ewm(span=75, adjust=False).mean()
+  df["EMA200"] = df["Close"].ewm(span=200, adjust=False).mean()
 
-    e20 = c.ewm(span=20, adjust=False).mean()
-    e50 = c.ewm(span=50, adjust=False).mean()
-    e200 = c.ewm(span=200, adjust=False).mean()
-    e800 = c.ewm(span=800, adjust=False).mean()
+  # คำนวณ ATR (14) และ ADX (14)
+  high = df["High"]
+  low = df["Low"]
+  close = df["Close"]
+  prev_close = close.shift(1)
 
-    d = c.diff()
-    g = d.clip(lower=0).rolling(14).mean()
-    ls = (-d.clip(upper=0)).rolling(14).mean().replace(0, 1e-10)
-    rsi = 100 - (100 / (1 + (g / ls)))
+  tr1 = high - low
+  tr2 = (high - prev_close).abs()
+  tr3 = (low - prev_close).abs()
+  tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+  df["ATR"] = tr.ewm(alpha=1 / 14, adjust=False).mean()
 
-    tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
-    atr = tr.rolling(14).mean()
+  up_move = high - high.shift(1)
+  down_move = low.shift(1) - low
+  plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
+  minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
 
-    up, dn = h.diff(), -l.diff()
-    pdm = pd.Series(np.where((up > dn) & (up > 0), up, 0.0), index=df15.index).ewm(alpha=1/14, adjust=False).mean()
-    ndm = pd.Series(np.where((dn > up) & (dn > 0), dn, 0.0), index=df15.index).ewm(alpha=1/14, adjust=False).mean()
-    pdi, ndi = 100 * (pdm / tr.rolling(14).mean()), 100 * (ndm / tr.rolling(14).mean())
-    adx = ((abs(pdi - ndi) / (pdi + ndi).replace(0, 1e-10)) * 100).ewm(alpha=1/14, adjust=False).mean()
+  plus_di = 100 * (
+      pd.Series(plus_dm, index=df.index).ewm(alpha=1 / 14, adjust=False).mean()
+      / df["ATR"]
+  )
+  minus_di = 100 * (
+      pd.Series(minus_dm, index=df.index).ewm(alpha=1 / 14, adjust=False).mean()
+      / df["ATR"]
+  )
+  dx = (abs(plus_di - minus_di) / (plus_di + minus_di)) * 100
+  df["ADX"] = dx.ewm(alpha=1 / 14, adjust=False).mean()
 
-    # ใช้แท่งเทียนที่เพิ่งปิดสมบูรณ์ล่าสุด (iloc[-2]) เพื่อความแม่นยำไม่หลอกระหว่างแท่ง
-    i = -2
-    curr_h, curr_l, curr_c, curr_o = h.iloc[i], l.iloc[i], c.iloc[i], o.iloc[i]
-    a_val = adx.iloc[i]
-    r_val, r_prev = rsi.iloc[i], rsi.iloc[i-1]
-    atr_val = atr.iloc[i]
-    live_price = c.iloc[-1]
+  # คำนวณ RSI (14)
+  delta = close.diff()
+  gain = delta.where(delta > 0, 0).ewm(alpha=1 / 14, adjust=False).mean()
+  loss = (-delta.where(delta < 0, 0)).ewm(alpha=1 / 14, adjust=False).mean()
+  rs = gain / loss
+  df["RSI"] = 100 - (100 / (1 + rs))
 
-    risk_usd = ACCOUNT_BALANCE * 0.035  # Risk 3.5%
+  return df
 
-    # ฝั่งขาขึ้น (PB20-LONG)
-    if (a_val > 22) and (e20.iloc[i] > e50.iloc[i] > e200.iloc[i] > e800.iloc[i]):
-        touched = (curr_l <= e20.iloc[i]) or (l.iloc[i-1] <= e20.iloc[i-1])
-        if touched and (curr_c > e20.iloc[i]) and (curr_c > curr_o) and (48 <= r_val <= 66) and (r_val > r_prev):
-            risk_d = 1.8 * atr_val
-            sl = curr_c - risk_d
-            tp = curr_c + (1.5 * risk_d)
-            rec_lot = max(0.01, round(risk_usd / (risk_d * 100), 2))
-            msg = (
-                f"⚡🔥 [15m PB20 PRO] BUY LONG\n"
-                f"━━━━━━━━━━━━━━━━━━━━\n"
-                f"⏰ เวลา: {now_str}\n"
-                f"🎯 Entry: ${curr_c:,.2f} (ราคาสด: ${live_price:,.2f})\n"
-                f"🛑 SL: ${sl:,.2f} (ระยะ {risk_d:.1f} จุด)\n"
-                f"💰 TP: ${tp:,.2f} (เป้า +1.5R / +5.25%)\n"
-                f"⚖️ แนะนำ Lot (Risk 3.5% / ${risk_usd:.0f}): {rec_lot} Lot\n"
-                f"📊 ADX: {a_val:.1f} | RSI: {r_val:.1f}"
-            )
-            print(msg)
-            send_telegram(msg)
-            return
 
-    # ฝั่งขาลง (PB20-SHORT)
-    if (a_val > 22) and (e20.iloc[i] < e50.iloc[i] < e200.iloc[i] < e800.iloc[i]):
-        touched = (curr_h >= e20.iloc[i]) or (h.iloc[i-1] >= e20.iloc[i-1])
-        if touched and (curr_c < e20.iloc[i]) and (curr_c < curr_o) and (34 <= r_val <= 52) and (r_val < r_prev):
-            risk_d = 1.8 * atr_val
-            sl = curr_c + risk_d
-            tp = curr_c - (1.5 * risk_d)
-            rec_lot = max(0.01, round(risk_usd / (risk_d * 100), 2))
-            msg = (
-                f"⚡🚨 [15m PB20 PRO] SELL SHORT\n"
-                f"━━━━━━━━━━━━━━━━━━━━\n"
-                f"⏰ เวลา: {now_str}\n"
-                f"🎯 Entry: ${curr_c:,.2f} (ราคาสด: ${live_price:,.2f})\n"
-                f"🛑 SL: ${sl:,.2f} (ระยะ {risk_d:.1f} จุด)\n"
-                f"💰 TP: ${tp:,.2f} (เป้า +1.5R / +5.25%)\n"
-                f"⚖️ แนะนำ Lot (Risk 3.5% / ${risk_usd:.0f}): {rec_lot} Lot\n"
-                f"📊 ADX: {a_val:.1f} | RSI: {r_val:.1f}"
-            )
-            print(msg)
-            send_telegram(msg)
-            return
+# ==========================================
+# 3. ตรวจสอบเงื่อนไข PB20 และส่งแจ้งเตือนทุก 15 นาที
+# ==========================================
+def run_bot():
+  tz_th = timezone(timedelta(hours=7))
+  now_th = datetime.now(tz_th)
+  time_str = now_th.strftime("%H:%M")
 
-    print(f"⏱️ [{now_str}] 15m PB20: ${live_price:,.2f} | ADX: {a_val:.1f} | RSI: {r_val:.1f} -> WAIT")
+  df = fetch_and_calculate()
+  if df is None or len(df) < 5:
+    send_telegram(f"⚠️ <b>[15m PB20] {time_str} น.</b>\nไม่สามารถดึงข้อมูลกราฟทองคำได้")
+    return
+
+  # ใช้แท่งล่าสุดที่ปิดสมบูรณ์แล้ว (iloc[-2])
+  bar = df.iloc[-2]
+  price = float(bar["Close"])
+  high_p = float(bar["High"])
+  low_p = float(bar["Low"])
+  ema10 = float(bar["EMA10"])
+  ema25 = float(bar["EMA25"])
+  ema75 = float(bar["EMA75"])
+  ema200 = float(bar["EMA200"])
+  adx = float(bar["ADX"])
+  atr = float(bar["ATR"])
+  rsi = float(bar["RSI"])
+
+  # ตรวจสอบช่วงเวลาเทรด (13:00 - 21:30 น.)
+  current_hm = now_th.hour * 100 + now_th.minute
+  in_session = 1300 <= current_hm <= 2130
+
+  # เงื่อนไขเทรนด์ 4-EMA เรียงตัว
+  uptrend = (ema10 > ema25) and (ema25 > ema75) and (ema75 > ema200)
+  downtrend = (ema10 < ema25) and (ema25 < ema75) and (ema75 < ema200)
+
+  # เงื่อนไขย่อแตะ EMA25 (หรือโซนใกล้เคียง 0.2*ATR)
+  pullback_buy = (low_p <= ema25 + (0.2 * atr)) and (price > ema25)
+  pullback_sell = (high_p >= ema25 - (0.2 * atr)) and (price < ema25)
+
+  # ตัดสินใจสัญญาณ
+  if in_session and uptrend and adx > 22 and pullback_buy:
+    sl = price - (1.8 * atr)
+    tp = price + (3.6 * atr)
+    msg = (
+        f"🟢 <b>BUY SIGNAL [15m PB20]</b> ({time_str} น.)\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"💰 <b>ราคา:</b> {price:.2f}\n"
+        f"🛑 <b>SL (1.8x ATR):</b> {sl:.2f}\n"
+        f"🎯 <b>TP (3.6x ATR):</b> {tp:.2f}\n"
+        f"📊 <b>ADX:</b> {adx:.1f} | <b>RSI:</b> {rsi:.1f}\n"
+        f"📈 <b>เทรนด์:</b> ขาขึ้นเรียงตัวสมบูรณ์ + ย่อแตะโซนรับ"
+    )
+  elif in_session and downtrend and adx > 22 and pullback_sell:
+    sl = price + (1.8 * atr)
+    tp = price - (3.6 * atr)
+    msg = (
+        f"🔴 <b>SELL SIGNAL [15m PB20]</b> ({time_str} น.)\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"💰 <b>ราคา:</b> {price:.2f}\n"
+        f"🛑 <b>SL (1.8x ATR):</b> {sl:.2f}\n"
+        f"🎯 <b>TP (3.6x ATR):</b> {tp:.2f}\n"
+        f"📊 <b>ADX:</b> {adx:.1f} | <b>RSI:</b> {rsi:.1f}\n"
+        f"📉 <b>เทรนด์:</b> ขาลงเรียงตัวสมบูรณ์ + เด้งแตะโซนต้าน"
+    )
+  else:
+    # สถานะ WAIT (รายงานทุก 15 นาที)
+    if not in_session:
+      reason = "อยู่นอกเวลาเทรด (13:00 - 21:30 น.)"
+    elif not (uptrend or downtrend):
+      reason = "EMA ยังไม่เรียงตัว (Sideway)"
+    elif adx <= 22:
+      reason = f"แรงเทรนด์อ่อน (ADX {adx:.1f} ≤ 22)"
+    else:
+      reason = "เทรนด์มาแล้ว รอราคาย่อแตะโซน EMA"
+
+    trend_txt = (
+        "ขาขึ้น 🟢"
+        if uptrend
+        else ("ขาลง 🔴" if downtrend else "ไซด์เวย์ 🟡")
+    )
+    msg = (
+        f"⏳ <b>WAIT [15m PB20]</b> ({time_str} น.)\n"
+        f"━━━━━━━━━━━━━━\n"
+        f"💰 <b>ราคา:</b> {price:.2f}\n"
+        f"📊 <b>เทรนด์:</b> {trend_txt} | <b>ADX:</b> {adx:.1f} | <b>RSI:</b>"
+        f" {rsi:.1f}\n"
+        f"📝 <b>สถานะ:</b> {reason}"
+    )
+
+  send_telegram(msg)
+  print("Sent report:", msg)
+
 
 if __name__ == "__main__":
-    check_15m_pb20()
+  run_bot()
