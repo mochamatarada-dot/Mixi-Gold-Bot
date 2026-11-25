@@ -8,7 +8,7 @@ import yfinance as yf
 # ==========================================
 # 1. การตั้งค่า TELEGRAM (ใส่ค่าของคุณให้ตรง)
 # ==========================================
-BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "ใส่_BOT_TOKEN_ของคุณตรงนี้")
+BOT_TOKEN ="9158426791:AAEZvFagD36-QKbksiAKqgSORnco2qgkAy4"
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "ใส่_CHAT_ID_ของคุณตรงนี้")
 
 SYMBOL = "GC=F"
