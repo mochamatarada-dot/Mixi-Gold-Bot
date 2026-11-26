@@ -6,12 +6,13 @@ import requests
 import yfinance as yf
 
 # ==========================================
-# 1. การตั้งค่า TELEGRAM (ใส่ค่าของคุณให้ตรง)
+# 1. การตั้งค่า TELEGRAM
 # ==========================================
 BOT_TOKEN = "9158426791:AAEZvFagD36-QKbksiAKqgSORnco2qgkAy4"
 CHAT_ID = "8918051220"
 
-SYMBOL = "GC=F"
+SYMBOL_TREND = "GC=F"  # ใช้คำนวณอินดิเคเตอร์ (ข้อมูล 15m เสถียร)
+SYMBOL_SPOT = "XAUUSD=X"  # ใช้ดึงราคา Spot XAU/USD ล่าสุดมาแสดง
 
 
 def send_telegram(msg):
@@ -23,33 +24,42 @@ def send_telegram(msg):
     print(f"Telegram Error: {e}")
 
 
+def get_spot_price():
+  try:
+    df_spot = yf.download(SYMBOL_SPOT, period="1d", interval="1m", progress=False)
+    if not df_spot.empty:
+      if isinstance(df_spot.columns, pd.MultiIndex):
+        df_spot.columns = df_spot.columns.get_level_values(0)
+      return float(df_spot["Close"].iloc[-1])
+  except Exception:
+    pass
+  return None
+
+
 # ==========================================
 # 2. ดึงข้อมูลและคำนวณอินดิเคเตอร์ (15m)
 # ==========================================
 def fetch_and_calculate():
-  df = yf.download(SYMBOL, period="5d", interval="15m", progress=False)
+  df = yf.download(SYMBOL_TREND, period="5d", interval="15m", progress=False)
   if df.empty:
     return None
 
   if isinstance(df.columns, pd.MultiIndex):
     df.columns = df.columns.get_level_values(0)
 
-  # คำนวณ EMA 10, 25, 75, 200
   df["EMA10"] = df["Close"].ewm(span=10, adjust=False).mean()
   df["EMA25"] = df["Close"].ewm(span=25, adjust=False).mean()
   df["EMA75"] = df["Close"].ewm(span=75, adjust=False).mean()
   df["EMA200"] = df["Close"].ewm(span=200, adjust=False).mean()
 
-  # คำนวณ ATR (14) และ ADX (14)
   high = df["High"]
   low = df["Low"]
   close = df["Close"]
   prev_close = close.shift(1)
 
-  tr1 = high - low
-  tr2 = (high - prev_close).abs()
-  tr3 = (low - prev_close).abs()
-  tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+  tr = pd.concat(
+      [high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1
+  ).max(axis=1)
   df["ATR"] = tr.ewm(alpha=1 / 14, adjust=False).mean()
 
   up_move = high - high.shift(1)
@@ -68,7 +78,6 @@ def fetch_and_calculate():
   dx = (abs(plus_di - minus_di) / (plus_di + minus_di)) * 100
   df["ADX"] = dx.ewm(alpha=1 / 14, adjust=False).mean()
 
-  # คำนวณ RSI (14)
   delta = close.diff()
   gain = delta.where(delta > 0, 0).ewm(alpha=1 / 14, adjust=False).mean()
   loss = (-delta.where(delta < 0, 0)).ewm(alpha=1 / 14, adjust=False).mean()
@@ -91,9 +100,11 @@ def run_bot():
     send_telegram(f"⚠️ <b>[15m PB20] {time_str} น.</b>\nไม่สามารถดึงข้อมูลกราฟทองคำได้")
     return
 
-  # ใช้แท่งล่าสุดที่ปิดสมบูรณ์แล้ว (iloc[-2])
   bar = df.iloc[-2]
-  price = float(bar["Close"])
+  fut_price = float(bar["Close"])
+  spot_price = get_spot_price()
+  spot_txt = f"{spot_price:.2f}" if spot_price else "N/A"
+
   high_p = float(bar["High"])
   low_p = float(bar["Low"])
   ema10 = float(bar["EMA10"])
@@ -104,45 +115,45 @@ def run_bot():
   atr = float(bar["ATR"])
   rsi = float(bar["RSI"])
 
-  # ตรวจสอบช่วงเวลาเทรด (13:00 - 21:30 น.)
   current_hm = now_th.hour * 100 + now_th.minute
   in_session = 1300 <= current_hm <= 2130
 
-  # เงื่อนไขเทรนด์ 4-EMA เรียงตัว
   uptrend = (ema10 > ema25) and (ema25 > ema75) and (ema75 > ema200)
   downtrend = (ema10 < ema25) and (ema25 < ema75) and (ema75 < ema200)
 
-  # เงื่อนไขย่อแตะ EMA25 (หรือโซนใกล้เคียง 0.2*ATR)
-  pullback_buy = (low_p <= ema25 + (0.2 * atr)) and (price > ema25)
-  pullback_sell = (high_p >= ema25 - (0.2 * atr)) and (price < ema25)
+  pullback_buy = (low_p <= ema25 + (0.2 * atr)) and (fut_price > ema25)
+  pullback_sell = (high_p >= ema25 - (0.2 * atr)) and (fut_price < ema25)
 
-  # ตัดสินใจสัญญาณ
+  # คำนวณระยะ SL/TP อ้างอิงบนราคา Spot (ถ้าดึง Spot ได้)
+  base_entry = spot_price if spot_price else fut_price
+
   if in_session and uptrend and adx > 22 and pullback_buy:
-    sl = price - (1.8 * atr)
-    tp = price + (3.6 * atr)
+    sl = base_entry - (1.8 * atr)
+    tp = base_entry + (3.6 * atr)
     msg = (
         f"🟢 <b>BUY SIGNAL [15m PB20]</b> ({time_str} น.)\n"
         f"━━━━━━━━━━━━━━\n"
-        f"💰 <b>ราคา:</b> {price:.2f}\n"
+        f"💰 <b>XAU/USD (Spot):</b> {spot_txt}\n"
+        f"🏛️ <b>Futures (GC=F):</b> {fut_price:.2f}\n"
         f"🛑 <b>SL (1.8x ATR):</b> {sl:.2f}\n"
         f"🎯 <b>TP (3.6x ATR):</b> {tp:.2f}\n"
         f"📊 <b>ADX:</b> {adx:.1f} | <b>RSI:</b> {rsi:.1f}\n"
         f"📈 <b>เทรนด์:</b> ขาขึ้นเรียงตัวสมบูรณ์ + ย่อแตะโซนรับ"
     )
   elif in_session and downtrend and adx > 22 and pullback_sell:
-    sl = price + (1.8 * atr)
-    tp = price - (3.6 * atr)
+    sl = base_entry + (1.8 * atr)
+    tp = base_entry - (3.6 * atr)
     msg = (
         f"🔴 <b>SELL SIGNAL [15m PB20]</b> ({time_str} น.)\n"
         f"━━━━━━━━━━━━━━\n"
-        f"💰 <b>ราคา:</b> {price:.2f}\n"
+        f"💰 <b>XAU/USD (Spot):</b> {spot_txt}\n"
+        f"🏛️ <b>Futures (GC=F):</b> {fut_price:.2f}\n"
         f"🛑 <b>SL (1.8x ATR):</b> {sl:.2f}\n"
         f"🎯 <b>TP (3.6x ATR):</b> {tp:.2f}\n"
         f"📊 <b>ADX:</b> {adx:.1f} | <b>RSI:</b> {rsi:.1f}\n"
         f"📉 <b>เทรนด์:</b> ขาลงเรียงตัวสมบูรณ์ + เด้งแตะโซนต้าน"
     )
   else:
-    # สถานะ WAIT (รายงานทุก 15 นาที)
     if not in_session:
       reason = "อยู่นอกเวลาเทรด (13:00 - 21:30 น.)"
     elif not (uptrend or downtrend):
@@ -160,7 +171,8 @@ def run_bot():
     msg = (
         f"⏳ <b>WAIT [15m PB20]</b> ({time_str} น.)\n"
         f"━━━━━━━━━━━━━━\n"
-        f"💰 <b>ราคา:</b> {price:.2f}\n"
+        f"💰 <b>XAU/USD (Spot):</b> {spot_txt}\n"
+        f"🏛️ <b>Futures (GC=F):</b> {fut_price:.2f}\n"
         f"📊 <b>เทรนด์:</b> {trend_txt} | <b>ADX:</b> {adx:.1f} | <b>RSI:</b>"
         f" {rsi:.1f}\n"
         f"📝 <b>สถานะ:</b> {reason}"
