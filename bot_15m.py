@@ -11,25 +11,24 @@ SYMBOL = "GC=F"
 
 
 def send_telegram(msg):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+    url = "https://api.telegram.org/bot" + BOT_TOKEN + "/sendMessage"
     data = {"chat_id": CHAT_ID, "text": msg, "parse_mode": "HTML"}
     try:
         requests.post(url, json=data, timeout=10)
     except Exception as e:
-        print(f"Telegram Error: {e}")
+        print("Telegram Error:", e)
 
 
 def get_spot_price():
-    base = "https://forex-data-feed.swissquote.com"
-    path = "/public-quotes/bboquotes/instrument/XAU/USD"
+    url = "https://forex-data-feed.swissquote.com/public-quotes/bboquotes/instrument/XAU/USD"
     try:
-        resp = requests.get(base + path, timeout=10)
+        resp = requests.get(url, timeout=10)
         if resp.status_code == 200:
             item = resp.json()[0]["spreadProfilePrices"][0]
             mid = (float(item["bid"]) + float(item["ask"])) / 2
             return round(mid, 2)
     except Exception as e:
-        print(f"Spot error: {e}")
+        print("Spot error:", e)
     return None
 
 
@@ -76,9 +75,9 @@ def get_data():
     ema_pdm = s_pdm.ewm(alpha=1 / 14, adjust=False).mean()
     ema_mdm = s_mdm.ewm(alpha=1 / 14, adjust=False).mean()
 
-    pdi = 100 * (ema_pdm / df["ATR"])
-    mdi = 100 * (ema_mdm / df["ATR"])
-    dx = (abs(pdi - mdi) / (pdi + mdi)) * 100
+    pdi = 100 * ema_pdm / df["ATR"]
+    mdi = 100 * ema_mdm / df["ATR"]
+    dx = 100 * abs(pdi - mdi) / (pdi + mdi)
     df["ADX"] = dx.ewm(alpha=1 / 14, adjust=False).mean()
 
     diff = c.diff()
@@ -96,7 +95,7 @@ def run_bot():
 
     df, h1_trend = get_data()
     if df is None or len(df) < 5:
-        send_telegram(f"⚠️ [15m PB20 Pro] {t_str} น. ดึงกราฟไม่ได้")
+        send_telegram("⚠️ [15m PB20 Pro] " + t_str + " น. ดึงกราฟไม่ได้")
         return
 
     bar = df.iloc[-2]
@@ -118,4 +117,41 @@ def run_bot():
     rsi = float(bar["RSI"])
 
     hm = now.hour * 100 + now.minute
-    in_time = (600 <= hm <= 1215) or (
+    in_morning = 600 <= hm <= 1215
+    in_evening = 1400 <= hm <= 2359
+    in_time = in_morning or in_evening
+
+    up_ok = e10 > e25 and e25 > e75 and e75 > e200
+    dn_ok = e10 < e25 and e25 < e75 and e75 < e200
+
+    is_green = fut > op
+    is_red = fut < op
+
+    pb_buy = lo <= e25 + 0.2 * atr and fut > e25 and is_green
+    pb_sell = hi >= e25 - 0.2 * atr and fut < e25 and is_red
+
+    entry = spot if spot else fut
+    h1_txt = "ขาขึ้น 🟢" if h1_trend == "UP" else "ขาลง 🔴"
+
+    buy_ready = in_time and up_ok and h1_trend == "UP" and adx > 22 and rsi <= 62 and pb_buy
+    sell_ready = in_time and dn_ok and h1_trend == "DOWN" and adx > 22 and rsi >= 38 and pb_sell
+
+    if buy_ready:
+        sl = entry - 1.2 * atr
+        be = entry + 1.0 * atr
+        tp = entry + 2.4 * atr
+        msg = f"🟢 <b>BUY SIGNAL [15m PB20 Pro]</b> ({t_str} น.)\n"
+        msg += "━━━━━━━━━━━━━━\n"
+        msg += f"💰 <b>XAU/USD (Spot):</b> {spot_txt}\n"
+        msg += f"🏛️ <b>Futures (GC=F):</b> {fut:.2f}{diff_txt}\n"
+        msg += f"🛑 <b>SL (1.2x ATR):</b> {sl:.2f}\n"
+        msg += f"🛡️ <b>จุดบังทุน (BE):</b> {be:.2f}\n"
+        msg += f"🎯 <b>TP (2.4x ATR):</b> {tp:.2f}\n"
+        msg += f"📊 <b>1H:</b> {h1_txt} | <b>ADX:</b> {adx:.1f} | <b>RSI:</b> {rsi:.1f}\n"
+        msg += "📈 <b>เงื่อนไข:</b> 1H+15m ขาขึ้นสอดคล้อง + ย่อแตะ EMA25 ปิดเขียว"
+
+    elif sell_ready:
+        sl = entry + 1.2 * atr
+        be = entry - 1.0 * atr
+        tp = entry - 2.4 * atr
+        msg = f"🔴 <b>SELL SIGNAL [15m PB20 Pro]</b> ({t_str}
