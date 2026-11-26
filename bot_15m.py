@@ -78,41 +78,4 @@ def fetch_and_calculate():
     plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
     minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
 
-    plus_di = 100 * (pd.Series(plus_dm, index=df.index).ewm(alpha=1 / 14, adjust=False).mean() / df["ATR"])
-    minus_di = 100 * (pd.Series(minus_dm, index=df.index).ewm(alpha=1 / 14, adjust=False).mean() / df["ATR"])
-    dx = (abs(plus_di - minus_di) / (plus_di + minus_di)) * 100
-    df["ADX"] = dx.ewm(alpha=1 / 14, adjust=False).mean()
-
-    delta = close.diff()
-    gain = delta.where(delta > 0, 0).ewm(alpha=1 / 14, adjust=False).mean()
-    loss = (-delta.where(delta < 0, 0)).ewm(alpha=1 / 14, adjust=False).mean()
-    rs = gain / loss
-    df["RSI"] = 100 - (100 / (1 + rs))
-
-    return df, h1_trend
-
-
-def run_bot():
-    tz_th = timezone(timedelta(hours=7))
-    now_th = datetime.now(tz_th)
-    time_str = now_th.strftime("%H:%M")
-
-    df, h1_trend = fetch_and_calculate()
-    if df is None or len(df) < 5:
-        send_telegram(f"⚠️ <b>[15m PB20 Pro] {time_str} น.</b>\nไม่สามารถดึงข้อมูลกราฟทองคำได้")
-        return
-
-    bar = df.iloc[-2]
-    open_p = float(bar["Open"])
-    fut_price = float(bar["Close"])
-    high_p = float(bar["High"])
-    low_p = float(bar["Low"])
-
-    spot_price = get_realtime_xau_spot()
-    spot_txt = f"{spot_price:.2f}" if spot_price else "N/A"
-    spread_txt = f" (ต่างจาก Fut {fut_price - spot_price:+.2f})" if spot_price else ""
-
-    ema10 = float(bar["EMA10"])
-    ema25 = float(bar["EMA25"])
-    ema75 = float(bar["EMA75"])
-    ema200 =
+    plus_di = 100 * (pd.Series(plus_dm, index=df.index).
