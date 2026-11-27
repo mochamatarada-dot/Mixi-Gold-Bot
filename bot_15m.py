@@ -158,7 +158,7 @@ def run_bot():
     lines = []
 
     if active_pos:
-        is_new = active_pos["bar_ts"] == b_ts
+        is_new = active_pos["bar_ts"] == b_ts   # <--- แก้บรรทัดนี้ครับ
         diff = (cur_price - active_pos["entry"]) if active_pos["side"] == "BUY" else (active_pos["entry"] - cur_price)
 
         if is_new:
