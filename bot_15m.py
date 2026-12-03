@@ -6,12 +6,6 @@ import yfinance as yf
 
 BOT_TOKEN = "9158426791:AAEZvFagD36-QKbksiAKqgSORnco2qgkAy4"
 CHAT_ID = "8918051220"
-SYMBOL = "GC=F"
-
-# ตั้งค่า Risk:Reward ให้ใช้ค่าเดียวกันทั้ง bot_15m.py และ backtest_15m.py
-SL_MULT = 1.5
-BE_MULT = 1.2
-TP_MULT = 3.0
 
 
 def send_tg(text):
@@ -31,28 +25,18 @@ def get_spot():
 
 
 def get_data():
-    df = yf.download(SYMBOL, period="5d", interval="15m", progress=False)
-    df1h = yf.download(SYMBOL, period="1mo", interval="1h", progress=False)
+    df = yf.download("GC=F", period="5d", interval="15m", progress=False)
+    df1h = yf.download("GC=F", period="1mo", interval="1h", progress=False)
     if df.empty or df1h.empty:
-        return None
+        return None, None
 
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
     if isinstance(df1h.columns, pd.MultiIndex):
         df1h.columns = df1h.columns.get_level_values(0)
 
-    for data in (df, df1h):
-        if data.index.tz is None:
-            data.index = data.index.tz_localize("UTC").tz_convert("Asia/Bangkok")
-        else:
-            data.index = data.index.tz_convert("Asia/Bangkok")
-
-    df1h["EMA50_1H"] = df1h["Close"].ewm(span=50, adjust=False).mean()
-    df1h["H1_TREND"] = np.where(df1h["Close"] > df1h["EMA50_1H"], "UP", "DOWN")
-    h1_series = df1h["H1_TREND"].shift(1).dropna()
-
-    df = df.sort_index()
-    df["H1_TREND_CONFIRMED"] = h1_series.reindex(df.index, method="ffill")
+    df1h["E50"] = df1h["Close"].ewm(span=50, adjust=False).mean()
+    h1 = "UP" if df1h["Close"].iloc[-2] > df1h["E50"].iloc[-2] else "DOWN"
 
     for s in [10, 25, 75, 200]:
         df[f"E{s}"] = df["Close"].ewm(span=s, adjust=False).mean()
@@ -70,129 +54,77 @@ def get_data():
     dx = 100 * abs(pdi - mdi) / (pdi + mdi)
     df["ADX"] = dx.ewm(alpha=1 / 14, adjust=False).mean()
 
-    return df
-
-
-def check_active_position(df, now):
-    """จำลองสถานะย้อนหลัง 48 ชม. ด้วยลอจิกเดียวกับ backtest_15m.py"""
-    cutoff = now - timedelta(hours=48)
-    recent_df = df[df.index >= cutoff].iloc[:-1]  # ใช้เฉพาะแท่งที่ปิดสมบูรณ์แล้ว
-    in_pos = None
-    last_closed_time = None
-
-    for i in range(len(recent_df)):
-        row = recent_df.iloc[i]
-        ts = recent_df.index[i]
-        op, cl = float(row["Open"]), float(row["Close"])
-        hi, lo = float(row["High"]), float(row["Low"])
-        atr, adx = float(row["ATR"]), float(row["ADX"])
-        h1_trend = row["H1_TREND_CONFIRMED"]
-
-        if in_pos:
-            if in_pos["side"] == "BUY":
-                if lo <= in_pos["sl"] or hi >= in_pos["tp"]:
-                    in_pos = None
-                    last_closed_time = ts
-            elif in_pos["side"] == "SELL":
-                if hi >= in_pos["sl"] or lo <= in_pos["tp"]:
-                    in_pos = None
-                    last_closed_time = ts
-            continue
-
-        hm = ts.hour * 100 + ts.minute
-        if not (600 <= hm <= 2359):
-            continue
-
-        # Cooldown 4 แท่งเทียน (1 ชม.) หลังปิดออเดอร์ ป้องกันเข้าซ้ำรัวๆ
-        if last_closed_time and (ts - last_closed_time) < timedelta(minutes=60):
-            continue
-
-        up_ok = row["E10"] > row["E25"] > row["E75"] > row["E200"]
-        dn_ok = row["E10"] < row["E25"] < row["E75"] < row["E200"]
-
-        if up_ok and h1_trend == "UP" and adx > 22 and (lo <= row["E25"] + 0.2 * atr) and (cl > row["E25"]) and (cl > op):
-            in_pos = {
-                "time": ts.strftime("%d/%m %H:%M"),
-                "bar_ts": ts,
-                "side": "BUY",
-                "entry": cl,
-                "sl": cl - SL_MULT * atr,
-                "be": cl + BE_MULT * atr,
-                "tp": cl + TP_MULT * atr,
-            }
-        elif dn_ok and h1_trend == "DOWN" and adx > 22 and (hi >= row["E25"] - 0.2 * atr) and (cl < row["E25"]) and (cl < op):
-            in_pos = {
-                "time": ts.strftime("%d/%m %H:%M"),
-                "bar_ts": ts,
-                "side": "SELL",
-                "entry": cl,
-                "sl": cl + SL_MULT * atr,
-                "be": cl - BE_MULT * atr,
-                "tp": cl - TP_MULT * atr,
-            }
-
-    return in_pos
+    d = c.diff()
+    g = d.where(d > 0, 0).ewm(alpha=1 / 14, adjust=False).mean()
+    ls = (-d.where(d < 0, 0)).ewm(alpha=1 / 14, adjust=False).mean()
+    df["RSI"] = 100 - (100 / (1 + g / ls))
+    return df, h1
 
 
 def run_bot():
     now = datetime.now(timezone(timedelta(hours=7)))
+    if now.weekday() >= 5:
+        print("Weekend: Skip alert.")
+        return
+
     t_str = now.strftime("%H:%M")
-    df = get_data()
+    df, h1 = get_data()
     if df is None or len(df) < 5:
         send_tg(f"[15m PB20 Pro] {t_str} น. ดึงกราฟไม่ได้")
         return
 
     b = df.iloc[-2]
-    b_ts = df.index[-2]
-    fut = float(b["Close"])
+    op, fut, hi, lo = float(b["Open"]), float(b["Close"]), float(b["High"]), float(b["Low"])
     e10, e25, e75, e200 = float(b["E10"]), float(b["E25"]), float(b["E75"]), float(b["E200"])
-    adx = float(b["ADX"])
-    h1 = b["H1_TREND_CONFIRMED"]
+    adx, atr, rsi = float(b["ADX"]), float(b["ATR"]), float(b["RSI"])
 
     spot = get_spot()
     s_txt = f"{spot:.2f}" if spot else "N/A"
     d_txt = f" ({fut - spot:+.2f})" if spot else ""
-    cur_price = spot if spot else fut
+    entry = spot if spot else fut
 
-    active_pos = check_active_position(df, now)
+    hm = now.hour * 100 + now.minute
+    in_time = (0 <= hm <= 5) or (600 <= hm <= 1215) or (1400 <= hm <= 2359)
+    up_ok = e10 > e25 > e75 > e200
+    dn_ok = e10 < e25 < e75 < e200
+    pb_buy = (lo <= e25 + 0.2 * atr) and (fut > e25) and (fut > op)
+    pb_sell = (hi >= e25 - 0.2 * atr) and (fut < e25) and (fut < op)
+
     lines = []
-
-    if active_pos:
-        is_new = active_pos["bar_ts"] == b_ts   # <--- แก้บรรทัดนี้ครับ
-        diff = (cur_price - active_pos["entry"]) if active_pos["side"] == "BUY" else (active_pos["entry"] - cur_price)
-
-        if is_new:
-            icon = "🟢" if active_pos["side"] == "BUY" else "🔴"
-            lines.append(f"{icon} <b>NEW {active_pos['side']} SIGNAL [15m PB20 Pro]</b> ({t_str} น.)")
-        else:
-            lines.append(f"⏳ <b>HOLD {active_pos['side']} [15m PB20 Pro]</b> ({t_str} น.)")
-
+    if in_time and up_ok and h1 == "UP" and adx > 22 and rsi <= 62 and pb_buy:
+        lines.append(f"🟢 <b>BUY SIGNAL [15m PB20 Pro]</b> ({t_str} น.)")
         lines.append(f"💰 Spot: {s_txt} | Fut: {fut:.2f}{d_txt}")
-        lines.append(f"📌 เข้าไม้ ({active_pos['time']}): {active_pos['entry']:.2f} (<b>{diff:+.2f} จุด</b>)")
-        lines.append(f"🛑 SL: {active_pos['sl']:.2f} | 🛡️ BE: {active_pos['be']:.2f}")
-        lines.append(f"🎯 TP: {active_pos['tp']:.2f}")
-        lines.append(f"📊 1H: {h1} | ADX: {adx:.1f}")
+        lines.append(f"🛑 SL: {entry - 1.2 * atr:.2f}")
+        lines.append(f"🛡️ จุดบังทุน (BE): {entry + 1.0 * atr:.2f}")
+        lines.append(f"🎯 TP: {entry + 2.4 * atr:.2f}")
+        lines.append(f"📊 1H: UP | ADX: {adx:.1f} | RSI: {rsi:.1f}")
+    elif in_time and dn_ok and h1 == "DOWN" and adx > 22 and rsi >= 38 and pb_sell:
+        lines.append(f"🔴 <b>SELL SIGNAL [15m PB20 Pro]</b> ({t_str} น.)")
+        lines.append(f"💰 Spot: {s_txt} | Fut: {fut:.2f}{d_txt}")
+        lines.append(f"🛑 SL: {entry + 1.2 * atr:.2f}")
+        lines.append(f"🛡️ จุดบังทุน (BE): {entry - 1.0 * atr:.2f}")
+        lines.append(f"🎯 TP: {entry - 2.4 * atr:.2f}")
+        lines.append(f"📊 1H: DOWN | ADX: {adx:.1f} | RSI: {rsi:.1f}")
     else:
-        hm = now.hour * 100 + now.minute
-        in_time = 600 <= hm <= 2359
-        up_ok = e10 > e25 > e75 > e200
-        dn_ok = e10 < e25 < e75 < e200
-
-        if not in_time:
-            rsn = "อยู่นอกเวลาเทรด (06:00 - 24:00 น.)"
+        if 1216 <= hm <= 1359:
+            rsn = "พักช่วงรอยต่อตลาด (12:30 - 14:00 น.)"
+        elif not in_time:
+            rsn = "อยู่นอกเวลาเทรด (06:00-12:15, 14:00-00:05)"
         elif not up_ok and not dn_ok:
             rsn = "EMA 15m ยังไม่เรียงตัว (Sideway)"
         elif (up_ok and h1 != "UP") or (dn_ok and h1 != "DOWN"):
             rsn = f"กรองออก: เทรนด์ 15m สวนทางกับ 1H ({h1})"
         elif adx <= 22:
             rsn = f"แรงเทรนด์อ่อน (ADX {adx:.1f} <= 22)"
+        elif (up_ok and rsi > 62) or (dn_ok and rsi < 38):
+            rsn = f"กรองออก: RSI ตึงเกินไป ({rsi:.1f})"
         else:
             rsn = "เทรนด์มาแล้ว รอย่อแตะ EMA25 + ปิดแท่งยืนยัน"
 
         t_txt = "UP" if up_ok else ("DOWN" if dn_ok else "SIDEWAY")
-        lines.append(f"⏸️ <b>WAIT [15m PB20 Pro]</b> ({t_str} น.)")
+        lines.append(f"⏳ <b>WAIT [15m PB20 Pro]</b> ({t_str} น.)")
         lines.append(f"💰 Spot: {s_txt} | Fut: {fut:.2f}{d_txt}")
-        lines.append(f"📊 15m: {t_txt} | 1H: {h1} | ADX: {adx:.1f}")
+        lines.append(f"📊 15m: {t_txt} | 1H: {h1} | ADX: {adx:.1f} | RSI: {rsi:.1f}")
         lines.append(f"📝 สถานะ: {rsn}")
 
     send_tg("\n".join(lines))
