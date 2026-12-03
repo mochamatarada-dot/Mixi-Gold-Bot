@@ -85,26 +85,41 @@ def run_bot():
 
     hm = now.hour * 100 + now.minute
     in_time = (0 <= hm <= 5) or (600 <= hm <= 1215) or (1400 <= hm <= 2359)
+    is_morning = 600 <= hm <= 900
+
     up_ok = e10 > e25 > e75 > e200
     dn_ok = e10 < e25 < e75 < e200
-    pb_buy = (lo <= e25 + 0.2 * atr) and (fut > e25) and (fut > op)
-    pb_sell = (hi >= e25 - 0.2 * atr) and (fut < e25) and (fut < op)
+
+    # เงื่อนไขเข้า 3 แบบ: ย่อ EMA25 / ย่อตื้น EMA10 (เทรนด์แรง) / ยืนเหนือ EMA10 ช่วงเปิดตลาดเช้า
+    pb25_b = (lo <= e25 + 0.25 * atr) and (fut > e25) and (fut > op)
+    pb10_b = (adx > 25) and (lo <= e10 + 0.15 * atr) and (fut > e10) and (fut > op)
+    open_b = is_morning and (fut > e10) and (fut > op) and ((fut - e10) <= 0.8 * atr)
+    buy_trig = pb25_b or pb10_b or open_b
+
+    pb25_s = (hi >= e25 - 0.25 * atr) and (fut < e25) and (fut < op)
+    pb10_s = (adx > 25) and (hi >= e10 - 0.15 * atr) and (fut < e10) and (fut < op)
+    open_s = is_morning and (fut < e10) and (fut < op) and ((e10 - fut) <= 0.8 * atr)
+    sell_trig = pb25_s or pb10_s or open_s
 
     lines = []
-    if in_time and up_ok and h1 == "UP" and adx > 22 and rsi <= 62 and pb_buy:
+    if in_time and up_ok and h1 == "UP" and adx > 22 and rsi <= 68 and buy_trig:
+        mode = "ย่อ EMA25" if pb25_b else ("ย่อตื้น EMA10" if pb10_b else "ยืนเทรนด์เปิดตลาดเช้า")
         lines.append(f"🟢 <b>BUY SIGNAL [15m PB20 Pro]</b> ({t_str} น.)")
         lines.append(f"💰 Spot: {s_txt} | Fut: {fut:.2f}{d_txt}")
         lines.append(f"🛑 SL: {entry - 1.2 * atr:.2f}")
         lines.append(f"🛡️ จุดบังทุน (BE): {entry + 1.0 * atr:.2f}")
         lines.append(f"🎯 TP: {entry + 2.4 * atr:.2f}")
         lines.append(f"📊 1H: UP | ADX: {adx:.1f} | RSI: {rsi:.1f}")
-    elif in_time and dn_ok and h1 == "DOWN" and adx > 22 and rsi >= 38 and pb_sell:
+        lines.append(f"⚡ จังหวะเข้า: {mode}")
+    elif in_time and dn_ok and h1 == "DOWN" and adx > 22 and rsi >= 32 and sell_trig:
+        mode = "เด้ง EMA25" if pb25_s else ("เด้งตื้น EMA10" if pb10_s else "ยืนเทรนด์เปิดตลาดเช้า")
         lines.append(f"🔴 <b>SELL SIGNAL [15m PB20 Pro]</b> ({t_str} น.)")
         lines.append(f"💰 Spot: {s_txt} | Fut: {fut:.2f}{d_txt}")
         lines.append(f"🛑 SL: {entry + 1.2 * atr:.2f}")
         lines.append(f"🛡️ จุดบังทุน (BE): {entry - 1.0 * atr:.2f}")
         lines.append(f"🎯 TP: {entry - 2.4 * atr:.2f}")
         lines.append(f"📊 1H: DOWN | ADX: {adx:.1f} | RSI: {rsi:.1f}")
+        lines.append(f"⚡ จังหวะเข้า: {mode}")
     else:
         if 1216 <= hm <= 1359:
             rsn = "พักช่วงรอยต่อตลาด (12:30 - 14:00 น.)"
@@ -116,10 +131,10 @@ def run_bot():
             rsn = f"กรองออก: เทรนด์ 15m สวนทางกับ 1H ({h1})"
         elif adx <= 22:
             rsn = f"แรงเทรนด์อ่อน (ADX {adx:.1f} <= 22)"
-        elif (up_ok and rsi > 62) or (dn_ok and rsi < 38):
+        elif (up_ok and rsi > 68) or (dn_ok and rsi < 32):
             rsn = f"กรองออก: RSI ตึงเกินไป ({rsi:.1f})"
         else:
-            rsn = "เทรนด์มาแล้ว รอย่อแตะ EMA25 + ปิดแท่งยืนยัน"
+            rsn = "เทรนด์มาแล้ว รอย่อแตะ EMA10/25 + ปิดแท่งยืนยัน"
 
         t_txt = "UP" if up_ok else ("DOWN" if dn_ok else "SIDEWAY")
         lines.append(f"⏳ <b>WAIT [15m PB20 Pro]</b> ({t_str} น.)")
